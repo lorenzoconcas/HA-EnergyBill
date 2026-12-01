@@ -177,6 +177,8 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "variable_cost": 0.0,
             "solar_saving": 0.0,
             "avg_price": 0.0,
+            "days": 0,
+            "bill": None,
         }
         if end <= start:
             return empty
@@ -193,6 +195,10 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pun, _ = await self.pun_by_month(months, cfg[CONF_PUN], start, end)
         already = await self._already_before(start_day, factor)
         variable = estimate(grid, pun, 0, tariff, already)  # solo parte variabile
+        # Bolletta completa "come se il periodo fosse un ciclo": quote fisse e
+        # potenza proporzionali ai giorni trascorsi nel periodo.
+        days = max(1, (min(end_day, now.date()) - start_day).days + 1)
+        bill = estimate(grid, pun, days, tariff, already)
 
         solar_kwh = max(0.0, total - grid_kwh)
         last = months[-1]
@@ -210,6 +216,8 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "variable_cost": variable["total"],
             "solar_saving": round(solar_kwh * unit, 2),
             "avg_price": variable["avg_price"],
+            "days": days,
+            "bill": bill,
         }
 
     async def cycles(self) -> list[dict[str, Any]]:

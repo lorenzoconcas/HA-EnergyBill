@@ -319,6 +319,7 @@ class EnergyBillCard extends HTMLElement {
         <div class="costs">
           <div class="row"><span>Costo energia prelevata (IVA incl.)</span><strong>${this._eur(s.variable_cost)}</strong></div>
           <div class="row"><span>Risparmio fotovoltaico</span><strong>${this._eur(s.solar_saving)}</strong></div>
+          ${this._billRows(s)}
           ${this._cycleRows(range)}
         </div>`;
     } else {
@@ -337,6 +338,30 @@ class EnergyBillCard extends HTMLElement {
             .join("")}
         </select>
       </div>${body}`;
+  }
+
+  _billRows(s) {
+    const b = s.bill;
+    if (!b) return "";
+    const lines = [
+      ["Energia", b.energy],
+      ["Rete e oneri", b.network],
+      ["Quota fissa", b.fixed],
+      ["Quota potenza", b.power],
+      ["Accise", b.excise],
+      ["IVA", b.vat],
+    ]
+      .map(
+        ([n, v]) =>
+          `<div class="row sub"><span>${n}</span><span>${this._eur(v)}</span></div>`,
+      )
+      .join("");
+    return `
+      <details class="bill">
+        <summary><span>Bolletta se il periodo finisse qui (${s.days} gg)</span>
+          <strong>${this._eur(b.total)}</strong></summary>
+        ${lines}
+      </details>`;
   }
 
   _cycleRows(range) {
@@ -518,6 +543,10 @@ EnergyBillCard.styles = `
   .tile { padding: 10px; border-radius: 10px; background: var(--secondary-background-color); }
   .tile b { display: block; font-size: 1.15em; }
   details summary { cursor: pointer; color: var(--secondary-text-color); }
+  details.bill { margin: 4px 0; }
+  details.bill summary { display: flex; justify-content: space-between; gap: 12px;
+    font-size: .92em; color: var(--primary-text-color); list-style-position: inside; }
+  .row.sub { padding-left: 18px; color: var(--secondary-text-color); font-size: .85em; }
   h3 { margin: 18px 0 8px; font-size: 1em; font-weight: 500; }
   .cycles { display: grid; gap: 8px; }
   .cyc { text-align: left; border: 0; cursor: pointer; font: inherit; color: inherit;

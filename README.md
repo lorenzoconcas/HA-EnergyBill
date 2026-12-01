@@ -41,7 +41,8 @@ default_period: day         # day | week | month | 30days | cycle | custom
 ```
 
 - **Periodo**: consumo totale, quota fotovoltaico/rete (ciambella), costo dell'energia
-  prelevata e risparmio del fotovoltaico per giorno, settimana, mese, ultimi 30 giorni,
+  prelevata, bolletta completa stimata come se il periodo fosse un ciclo (con dettaglio
+  delle voci) e risparmio del fotovoltaico per giorno, settimana, mese, ultimi 30 giorni,
   ciclo di fatturazione o intervallo personalizzato. Le frecce scorrono tra i periodi.
 - **Cicli**: ciclo in corso con previsione a fine ciclo e dettaglio delle voci, più lo
   storico delle bollette registrate (importo, kWh, % solare, c€/kWh). Toccando un ciclo
