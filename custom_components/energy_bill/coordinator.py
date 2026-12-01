@@ -1,0 +1,261 @@
+"""Coordinator: legge le statistiche del recorder e calcola le stime."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta
+import logging
+from typing import Any
+
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from .calc import Tariff, energy_price, estimate
+from .const import (
+    CONF_CYCLE_DAYS,
+    CONF_CYCLE_START,
+    CONF_GRID,
+    CONF_PUN,
+    CONF_SUPPLY_START,
+    CONF_TOTAL,
+    DEFAULTS,
+    DOMAIN,
+    STORAGE_VERSION,
+    TARIFF_KEYS,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _ts(value: float) -> float:
+    """Normalizza start dei record (secondi o millisecondi)."""
+    return value / 1000 if value > 1e11 else value
+
+
+def _month_key(ts: float) -> str:
+    return dt_util.as_local(dt_util.utc_from_timestamp(_ts(ts))).strftime("%Y-%m")
+
+
+def _day_start(day: date) -> datetime:
+    return dt_util.as_local(datetime.combine(day, time.min))
+
+
+def _add_years(day: date, years: int) -> date:
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:  # 29 febbraio
+        return day.replace(year=day.year + years, day=28)
+
+
+class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Calcola consumi e costi del ciclo di fatturazione in corso."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        super().__init__(
+            hass, _LOGGER, name=DOMAIN, update_interval=timedelta(minutes=15)
+        )
+        self.entry = entry
+        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self.stored: dict[str, Any] = {
+            "cycle_start": None,
+            "calibration": 1.0,
+            "pun": {},
+            "bills": [],
+        }
+
+    async def async_setup(self) -> None:
+        loaded = await self._store.async_load()
+        if loaded:
+            self.stored.update(loaded)
+
+    @property
+    def cfg(self) -> dict[str, Any]:
+        return {**DEFAULTS, **self.entry.data, **self.entry.options}
+
+    async def _save(self) -> None:
+        await self._store.async_save(self.stored)
+
+    # ------------------------------------------------------------------ dati
+    async def _stat(
+        self, entity_id: str, start: datetime, end: datetime, kind: str
+    ) -> list[dict[str, Any]]:
+        result = await get_instance(self.hass).async_add_executor_job(
+            statistics_during_period,
+            self.hass,
+            start,
+            end,
+            {entity_id},
+            "hour",
+            None,
+            {kind},
+        )
+        return result.get(entity_id, [])
+
+    async def kwh_by_month(
+        self, entity_id: str, start: datetime, end: datetime
+    ) -> dict[str, float]:
+        """kWh per mese (variazione oraria del contatore cumulativo)."""
+        out: dict[str, float] = {}
+        for row in await self._stat(entity_id, start, end, "change"):
+            change = row.get("change")
+            if change is None or change < 0:
+                continue
+            key = _month_key(row["start"])
+            out[key] = out.get(key, 0.0) + change
+        return out
+
+    async def pun_by_month(
+        self, months: list[str], pun_entity: str, start: datetime, end: datetime
+    ) -> tuple[dict[str, float], dict[str, str]]:
+        """PUN mensile netto: valore ufficiale inserito, altrimenti media dal sensore."""
+        sums: dict[str, list[float]] = {}
+        for row in await self._stat(pun_entity, start, end, "mean"):
+            if row.get("mean") is not None:
+                sums.setdefault(_month_key(row["start"]), []).append(row["mean"])
+
+        state = self.hass.states.get(pun_entity)
+        try:
+            current = float(state.state) if state else None
+        except (TypeError, ValueError):
+            current = None
+
+        values: dict[str, float] = {}
+        sources: dict[str, str] = {}
+        for month in months:
+            if month in self.stored["pun"]:
+                values[month] = float(self.stored["pun"][month])
+                sources[month] = "ufficiale"
+            elif sums.get(month):
+                values[month] = sum(sums[month]) / len(sums[month])
+                sources[month] = "media sensore"
+            elif current is not None:
+                values[month] = current
+                sources[month] = "valore attuale"
+            else:
+                values[month] = 0.0
+                sources[month] = "mancante"
+        return values, sources
+
+    # --------------------------------------------------------------- calcolo
+    def _cycle_start(self) -> date:
+        raw = self.stored.get("cycle_start") or self.cfg[CONF_CYCLE_START]
+        return date.fromisoformat(raw)
+
+    def _tariff(self) -> Tariff:
+        cfg = self.cfg
+        return Tariff(**{key: float(cfg[key]) for key in TARIFF_KEYS})
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        cfg = self.cfg
+        tariff = self._tariff()
+        factor = float(self.stored.get("calibration", 1.0))
+        cycle_days = int(float(cfg[CONF_CYCLE_DAYS]))
+        start_day = self._cycle_start()
+        start = _day_start(start_day)
+        now = dt_util.now()
+
+        raw_grid = await self.kwh_by_month(cfg[CONF_GRID], start, now)
+        grid = {m: v * factor for m, v in raw_grid.items()}
+        raw_total = await self.kwh_by_month(cfg[CONF_TOTAL], start, now)
+        total_kwh = sum(raw_total.values())
+        grid_kwh = sum(grid.values())
+
+        current_month = now.strftime("%Y-%m")
+        grid.setdefault(current_month, 0.0)
+        months = sorted(grid)
+        pun, sources = await self.pun_by_month(months, cfg[CONF_PUN], start, now)
+
+        # kWh già consumati nell'anno di fornitura (soglia 2.200 kWh)
+        supply = date.fromisoformat(cfg[CONF_SUPPLY_START])
+        year_start = supply
+        while _add_years(year_start, 1) <= start_day:
+            year_start = _add_years(year_start, 1)
+        already = 0.0
+        if year_start < start_day:
+            prior = await self.kwh_by_month(
+                cfg[CONF_GRID], _day_start(year_start), start
+            )
+            already = sum(prior.values()) * factor
+
+        elapsed = max((now - start).total_seconds() / 86400, 0.25)
+        elapsed = min(elapsed, cycle_days)
+        remaining = max(cycle_days - elapsed, 0.0)
+        rate = grid_kwh / elapsed
+
+        so_far = estimate(grid, pun, elapsed, tariff, already)
+        forecast_months = dict(grid)
+        forecast_months[current_month] += rate * remaining
+        forecast = estimate(forecast_months, pun, cycle_days, tariff, already)
+
+        over = already + grid_kwh > tariff.threshold_kwh
+        price_now = energy_price(pun[current_month], tariff, over)
+
+        # Risparmio del fotovoltaico: kWh non prelevati dalla rete
+        solar_kwh = max(0.0, total_kwh - grid_kwh)
+        solar_unit = (price_now + tariff.network_kwh + tariff.excise_kwh) * (
+            1 + tariff.vat
+        )
+
+        return {
+            "cycle_start": start_day.isoformat(),
+            "cycle_end": (start_day + timedelta(days=cycle_days - 1)).isoformat(),
+            "cycle_days": cycle_days,
+            "days_elapsed": round(elapsed, 1),
+            "days_remaining": round(remaining, 1),
+            "kwh": round(grid_kwh, 2),
+            "kwh_forecast": forecast["kwh"],
+            "kwh_total": round(total_kwh, 2),
+            "solar_kwh": round(solar_kwh, 2),
+            "solar_percent": round(solar_kwh / total_kwh * 100, 1) if total_kwh else 0,
+            "solar_saving": round(solar_kwh * solar_unit, 2),
+            "price_kwh": round(price_now, 5),
+            "calibration": round(factor, 4),
+            "kwh_year_start": round(already, 2),
+            "threshold_reached": over,
+            "pun": {m: round(v, 5) for m, v in pun.items()},
+            "pun_source": sources,
+            "bill_so_far": so_far,
+            "bill_forecast": forecast,
+        }
+
+    # ---------------------------------------------------------------- servizi
+    async def add_bill(
+        self, period_start: date, period_end: date, kwh: float, amount: float
+    ) -> dict[str, Any]:
+        """Registra una bolletta reale: calibra la lettura e avanza il ciclo."""
+        cfg = self.cfg
+        measured = sum(
+            (
+                await self.kwh_by_month(
+                    cfg[CONF_GRID],
+                    _day_start(period_start),
+                    _day_start(period_end + timedelta(days=1)),
+                )
+            ).values()
+        )
+        factor = kwh / measured if measured > 0 else 1.0
+        self.stored["calibration"] = round(factor, 4)
+        self.stored["bills"].append(
+            {
+                "start": period_start.isoformat(),
+                "end": period_end.isoformat(),
+                "kwh_billed": kwh,
+                "kwh_measured": round(measured, 3),
+                "amount": amount,
+                "factor": round(factor, 4),
+            }
+        )
+        self.stored["cycle_start"] = (period_end + timedelta(days=1)).isoformat()
+        await self._save()
+        await self.async_request_refresh()
+        return self.stored["bills"][-1]
+
+    async def set_pun(self, month: str, value: float) -> None:
+        """Imposta il PUN mensile ufficiale (netto perdite, €/kWh)."""
+        self.stored["pun"][month] = value
+        await self._save()
+        await self.async_request_refresh()

@@ -1,0 +1,58 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Energy Bill",
+        "description": "Scegli i sensori e inserisci le tariffe della tua offerta (PUN + contributo).",
+        "data": {
+          "grid_entity": "Energia prelevata dalla rete (kWh cumulativi)",
+          "total_entity": "Consumo totale (kWh cumulativi)",
+          "pun_entity": "Sensore PUN (€/kWh, netto perdite)",
+          "supply_start": "Inizio fornitura (azzera la soglia 2.200 kWh)",
+          "cycle_start": "Inizio ciclo di fatturazione corrente",
+          "cycle_days": "Giorni del ciclo",
+          "loss": "Perdite di rete λ (0,10 = 10%)",
+          "contrib_a": "Contributo A fino alla soglia (€/kWh)",
+          "contrib_b": "Contributo B oltre la soglia (€/kWh)",
+          "threshold_kwh": "Soglia annua (kWh)",
+          "cdispd": "C_DISPD dispacciamento (€/kWh)",
+          "network_kwh": "Rete e oneri di sistema (€/kWh)",
+          "fixed_month": "Quota fissa (€/mese)",
+          "power_kw": "Potenza impegnata (kW)",
+          "power_kw_day": "Quota potenza (€/kW/giorno)",
+          "excise_kwh": "Accisa (€/kWh)",
+          "vat": "IVA (0,10 = 10%)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Energy Bill è già configurata."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tariffe e sensori",
+        "data": {
+          "grid_entity": "Energia prelevata dalla rete (kWh cumulativi)",
+          "total_entity": "Consumo totale (kWh cumulativi)",
+          "pun_entity": "Sensore PUN (€/kWh, netto perdite)",
+          "supply_start": "Inizio fornitura (azzera la soglia 2.200 kWh)",
+          "cycle_start": "Inizio ciclo di fatturazione corrente",
+          "cycle_days": "Giorni del ciclo",
+          "loss": "Perdite di rete λ (0,10 = 10%)",
+          "contrib_a": "Contributo A fino alla soglia (€/kWh)",
+          "contrib_b": "Contributo B oltre la soglia (€/kWh)",
+          "threshold_kwh": "Soglia annua (kWh)",
+          "cdispd": "C_DISPD dispacciamento (€/kWh)",
+          "network_kwh": "Rete e oneri di sistema (€/kWh)",
+          "fixed_month": "Quota fissa (€/mese)",
+          "power_kw": "Potenza impegnata (kW)",
+          "power_kw_day": "Quota potenza (€/kW/giorno)",
+          "excise_kwh": "Accisa (€/kWh)",
+          "vat": "IVA (0,10 = 10%)"
+        }
+      }
+    }
+  }
+}

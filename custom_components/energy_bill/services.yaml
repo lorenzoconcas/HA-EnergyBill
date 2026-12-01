@@ -1,0 +1,57 @@
+add_bill:
+  name: Registra bolletta
+  description: >
+    Registra una bolletta reale. Calibra il fattore di lettura (kWh fatturati /
+    kWh misurati) e fa partire il nuovo ciclo dal giorno dopo la fine del periodo.
+  fields:
+    period_start:
+      name: Inizio periodo
+      required: true
+      selector:
+        date:
+    period_end:
+      name: Fine periodo
+      required: true
+      selector:
+        date:
+    kwh:
+      name: kWh fatturati
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: any
+          mode: box
+    amount:
+      name: Totale da pagare
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: any
+          mode: box
+          unit_of_measurement: "€"
+
+set_pun:
+  name: Imposta PUN mensile ufficiale
+  description: >
+    Sostituisce la stima del PUN di un mese con il valore ufficiale
+    (PUN Index GME netto perdite di rete, €/kWh, es. 0,23082).
+  fields:
+    month:
+      name: Mese (AAAA-MM)
+      required: true
+      example: "2026-11"
+      selector:
+        text:
+    value:
+      name: PUN netto perdite (€/kWh)
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 1
+          step: any
+          mode: box
