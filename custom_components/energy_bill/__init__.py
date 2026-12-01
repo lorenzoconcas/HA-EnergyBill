@@ -23,6 +23,7 @@ from .const import (
     SERVICE_SET_PUN,
     VERSION,
 )
+from . import ws
 from .coordinator import EnergyBillCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except RuntimeError:
         _LOGGER.debug("Percorso frontend già registrato")
     add_extra_js_url(hass, f"{FRONTEND_MODULE}?v={VERSION}")
+    ws.async_register(hass)
 
     async def _add_bill(call: ServiceCall):
         start: date = call.data["period_start"]

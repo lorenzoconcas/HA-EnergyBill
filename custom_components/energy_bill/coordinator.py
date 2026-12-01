@@ -140,6 +140,97 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 sources[month] = "mancante"
         return values, sources
 
+    async def _already_before(self, start_day: date, factor: float) -> float:
+        """kWh già prelevati nell'anno di fornitura prima di start_day (soglia 2.200 kWh)."""
+        cfg = self.cfg
+        supply = date.fromisoformat(cfg[CONF_SUPPLY_START])
+        if start_day <= supply:
+            return 0.0
+        year_start = supply
+        while _add_years(year_start, 1) <= start_day:
+            year_start = _add_years(year_start, 1)
+        if year_start >= start_day:
+            return 0.0
+        prior = await self.kwh_by_month(
+            cfg[CONF_GRID], _day_start(year_start), _day_start(start_day)
+        )
+        return sum(prior.values()) * factor
+
+    async def summary(
+        self, start_day: date, end_day: date, factor: float | None = None
+    ) -> dict[str, Any]:
+        """Riepilogo di un periodo qualsiasi (estremi inclusi)."""
+        cfg = self.cfg
+        tariff = self._tariff()
+        factor = float(self.stored.get("calibration", 1.0)) if factor is None else factor
+        now = dt_util.now()
+        start = _day_start(start_day)
+        end = min(_day_start(end_day + timedelta(days=1)), now)
+        empty = {
+            "start": start_day.isoformat(),
+            "end": end_day.isoformat(),
+            "grid_kwh": 0.0,
+            "total_kwh": 0.0,
+            "solar_kwh": 0.0,
+            "solar_percent": 0.0,
+            "grid_percent": 0.0,
+            "variable_cost": 0.0,
+            "solar_saving": 0.0,
+            "avg_price": 0.0,
+        }
+        if end <= start:
+            return empty
+
+        grid = {
+            m: v * factor
+            for m, v in (await self.kwh_by_month(cfg[CONF_GRID], start, end)).items()
+        }
+        total = sum((await self.kwh_by_month(cfg[CONF_TOTAL], start, end)).values())
+        grid_kwh = sum(grid.values())
+        months = sorted(grid) or [end.strftime("%Y-%m")]
+        for month in months:
+            grid.setdefault(month, 0.0)
+        pun, _ = await self.pun_by_month(months, cfg[CONF_PUN], start, end)
+        already = await self._already_before(start_day, factor)
+        variable = estimate(grid, pun, 0, tariff, already)  # solo parte variabile
+
+        solar_kwh = max(0.0, total - grid_kwh)
+        last = months[-1]
+        over = already + grid_kwh > tariff.threshold_kwh
+        unit = (
+            energy_price(pun[last], tariff, over) + tariff.network_kwh + tariff.excise_kwh
+        ) * (1 + tariff.vat)
+        return {
+            **empty,
+            "grid_kwh": round(grid_kwh, 2),
+            "total_kwh": round(total, 2),
+            "solar_kwh": round(solar_kwh, 2),
+            "solar_percent": round(solar_kwh / total * 100, 2) if total else 0.0,
+            "grid_percent": round(grid_kwh / total * 100, 2) if total else 0.0,
+            "variable_cost": variable["total"],
+            "solar_saving": round(solar_kwh * unit, 2),
+            "avg_price": variable["avg_price"],
+        }
+
+    async def cycles(self) -> list[dict[str, Any]]:
+        """Cicli già fatturati (dalle bollette registrate), dal più recente."""
+        out = []
+        for bill in reversed(self.stored.get("bills", [])):
+            start = date.fromisoformat(bill["start"])
+            end = date.fromisoformat(bill["end"])
+            detail = await self.summary(start, end, factor=bill.get("factor", 1.0))
+            out.append(
+                {
+                    **detail,
+                    "kwh_billed": bill["kwh_billed"],
+                    "amount": bill["amount"],
+                    "eur_per_kwh": round(bill["amount"] / bill["kwh_billed"], 4)
+                    if bill["kwh_billed"]
+                    else None,
+                }
+            )
+        return out
+
     # --------------------------------------------------------------- calcolo
     def _cycle_start(self) -> date:
         raw = self.stored.get("cycle_start") or self.cfg[CONF_CYCLE_START]
@@ -169,17 +260,7 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         months = sorted(grid)
         pun, sources = await self.pun_by_month(months, cfg[CONF_PUN], start, now)
 
-        # kWh già consumati nell'anno di fornitura (soglia 2.200 kWh)
-        supply = date.fromisoformat(cfg[CONF_SUPPLY_START])
-        year_start = supply
-        while _add_years(year_start, 1) <= start_day:
-            year_start = _add_years(year_start, 1)
-        already = 0.0
-        if year_start < start_day:
-            prior = await self.kwh_by_month(
-                cfg[CONF_GRID], _day_start(year_start), start
-            )
-            already = sum(prior.values()) * factor
+        already = await self._already_before(start_day, factor)
 
         elapsed = max((now - start).total_seconds() / 86400, 0.25)
         elapsed = min(elapsed, cycle_days)

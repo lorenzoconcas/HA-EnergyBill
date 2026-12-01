@@ -36,8 +36,18 @@ Poi: Impostazioni → Dispositivi e servizi → Aggiungi integrazione → *Energ
 ```yaml
 type: custom:energy-bill-card
 entity: sensor.energy_bill_bolletta_finale_stimata
-title: Bolletta stimata
+title: Consumo energetico   # opzionale
+default_period: day         # day | week | month | 30days | cycle | custom
 ```
+
+- **Periodo**: consumo totale, quota fotovoltaico/rete (ciambella), costo dell'energia
+  prelevata e risparmio del fotovoltaico per giorno, settimana, mese, ultimi 30 giorni,
+  ciclo di fatturazione o intervallo personalizzato. Le frecce scorrono tra i periodi.
+- **Cicli**: ciclo in corso con previsione a fine ciclo e dettaglio delle voci, più lo
+  storico delle bollette registrate (importo, kWh, % solare, c€/kWh). Toccando un ciclo
+  si apre il suo dettaglio nella vista Periodo.
+
+Lo storico dei cicli si popola con il servizio `energy_bill.add_bill`.
 
 ## Servizi
 
