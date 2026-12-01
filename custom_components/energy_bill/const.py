@@ -1,7 +1,7 @@
 """Costanti di Energy Bill."""
 
 DOMAIN = "energy_bill"
-VERSION = "0.1.0"
+VERSION = "0.4.0"
 PLATFORMS = ["sensor"]
 
 FRONTEND_URL = f"/{DOMAIN}"

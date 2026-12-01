@@ -12,6 +12,7 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
@@ -70,9 +71,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _add_bill(call: ServiceCall):
         start: date = call.data["period_start"]
         end: date = call.data["period_end"]
-        return await _coordinator(hass).add_bill(
-            start, end, call.data["kwh"], call.data["amount"]
-        )
+        try:
+            return await _coordinator(hass).add_bill(
+                start, end, call.data["kwh"], call.data["amount"]
+            )
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
 
     async def _set_pun(call: ServiceCall) -> None:
         await _coordinator(hass).set_pun(call.data["month"], call.data["value"])

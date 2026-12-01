@@ -47,9 +47,84 @@ async def ws_cycles(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"cycles": await coordinator.cycles()})
 
 
+_BILL_FIELDS = {
+    vol.Required("start"): cv.date,
+    vol.Required("end"): cv.date,
+    vol.Required("kwh"): vol.All(vol.Coerce(float), vol.Range(min=0)),
+    vol.Required("amount"): vol.All(vol.Coerce(float), vol.Range(min=0)),
+}
+
+
+async def _run(hass: HomeAssistant, connection, msg, action) -> None:
+    coordinator = _coordinator(hass)
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_loaded", "Energy Bill non configurata")
+        return
+    try:
+        result = await action(coordinator)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_bill", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "energy_bill/add_bill", **_BILL_FIELDS}
+)
+@websocket_api.async_response
+async def ws_add_bill(hass: HomeAssistant, connection, msg) -> None:
+    """Registra una bolletta (solo amministratori)."""
+    await _run(
+        hass,
+        connection,
+        msg,
+        lambda c: c.add_bill(msg["start"], msg["end"], msg["kwh"], msg["amount"]),
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "energy_bill/update_bill",
+        vol.Required("id"): str,
+        **_BILL_FIELDS,
+    }
+)
+@websocket_api.async_response
+async def ws_update_bill(hass: HomeAssistant, connection, msg) -> None:
+    """Modifica una bolletta (solo amministratori)."""
+    await _run(
+        hass,
+        connection,
+        msg,
+        lambda c: c.update_bill(
+            msg["id"], msg["start"], msg["end"], msg["kwh"], msg["amount"]
+        ),
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "energy_bill/delete_bill", vol.Required("id"): str}
+)
+@websocket_api.async_response
+async def ws_delete_bill(hass: HomeAssistant, connection, msg) -> None:
+    """Elimina una bolletta (solo amministratori)."""
+
+    async def action(c):
+        await c.delete_bill(msg["id"])
+        return {}
+
+    await _run(hass, connection, msg, action)
+
+
 def async_register(hass: HomeAssistant) -> None:
     if hass.data.get("energy_bill_ws_registered"):
         return
     hass.data["energy_bill_ws_registered"] = True
     websocket_api.async_register_command(hass, ws_summary)
     websocket_api.async_register_command(hass, ws_cycles)
+    websocket_api.async_register_command(hass, ws_add_bill)
+    websocket_api.async_register_command(hass, ws_update_bill)
+    websocket_api.async_register_command(hass, ws_delete_bill)

@@ -31,6 +31,9 @@ class EnergyBillCard extends HTMLElement {
     this._error = null;
     this._req = 0;
     this._started = false;
+    this._form = null;
+    this._formError = null;
+    this._confirmDel = null;
   }
 
   set hass(hass) {
@@ -53,8 +56,20 @@ class EnergyBillCard extends HTMLElement {
     return 7;
   }
 
-  static getStubConfig() {
-    return { entity: "sensor.energy_bill_bolletta_finale_stimata" };
+  static getConfigElement() {
+    return document.createElement("energy-bill-card-editor");
+  }
+
+  static getStubConfig(hass) {
+    const found = Object.entries(hass?.states || {}).find(
+      ([id, st]) =>
+        id.startsWith("sensor.") &&
+        st.attributes?.cycle_start &&
+        st.attributes?.bill_forecast,
+    );
+    return {
+      entity: found ? found[0] : "sensor.energy_bill_bolletta_finale_stimata",
+    };
   }
 
   // ----------------------------------------------------------------- date
@@ -399,21 +414,38 @@ class EnergyBillCard extends HTMLElement {
       .join("");
     const past = this._cycles || [];
     const max = Math.max(1, ...past.map((c) => c.amount), fc.total || 0);
+    const admin = !!this._hass?.user?.is_admin;
     const rows = past.length
       ? past
-          .map(
-            (c, i) => `
-        <button class="cyc" data-i="${past.length - 1 - i}">
+          .map((c, i) => {
+            const confirming = this._confirmDel === c.id;
+            const actions = !admin
+              ? ""
+              : confirming
+                ? `<div class="cyc-actions"><span>Eliminare questa bolletta?</span>
+                     <button data-act="del-yes" data-id="${c.id}" class="danger">Sì, elimina</button>
+                     <button data-act="del-no">Annulla</button></div>`
+                : `<div class="cyc-actions">
+                     <button data-act="edit" data-id="${c.id}">Modifica</button>
+                     <button data-act="del" data-id="${c.id}">Elimina</button></div>`;
+            return `
+        <div class="cyc" data-i="${past.length - 1 - i}" role="button" tabindex="0">
           <div class="cyc-top"><span>${this._short(this._fromKey(c.start))} – ${this._label(this._fromKey(c.end))}</span>
             <strong>${this._eur(c.amount)}</strong></div>
           <div class="cyc-bar"><div style="width:${(c.amount / max) * 100}%"></div></div>
           <div class="cyc-meta">${this._num(c.kwh_billed, 0)} kWh · ${this._num(c.solar_percent, 0)}% solare${
             c.eur_per_kwh ? ` · ${this._num(c.eur_per_kwh * 100, 1)} c€/kWh` : ""
           }</div>
-        </button>`,
-          )
+          ${actions}
+        </div>`;
+          })
           .join("")
-      : `<div class="msg">Nessuna bolletta registrata. Usa il servizio <code>energy_bill.add_bill</code>.</div>`;
+      : `<div class="msg">Nessuna bolletta registrata.${admin ? " Aggiungila con il pulsante qui sopra." : ""}</div>`;
+    const toolbar = !admin
+      ? ""
+      : this._form
+        ? this._formView()
+        : `<button class="primary" id="bill-add">+ Aggiungi bolletta</button>`;
 
     return `
       <div class="cur">
@@ -427,13 +459,112 @@ class EnergyBillCard extends HTMLElement {
         </div>
         <details><summary>Dettaglio previsione</summary>${detail}</details>
       </div>
-      <h3>Cicli precedenti</h3>
+      <div class="h3row"><h3>Cicli precedenti</h3>${this._form ? "" : toolbar}</div>
+      ${this._form ? toolbar : ""}
       <div class="cycles">${rows}</div>`;
+  }
+
+  _formView() {
+    const f = this._form;
+    return `
+      <form class="bill-form" id="bill-form">
+        <h4>${f.id ? "Modifica bolletta" : "Nuova bolletta"}</h4>
+        <div class="fields">
+          <label>Dal <input type="date" name="start" value="${this._esc(f.start)}" required></label>
+          <label>Al <input type="date" name="end" value="${this._esc(f.end)}" required></label>
+          <label>kWh fatturati <input type="number" name="kwh" step="any" min="0" value="${this._esc(f.kwh)}" required></label>
+          <label>Totale da pagare (€) <input type="number" name="amount" step="any" min="0" value="${this._esc(f.amount)}" required></label>
+        </div>
+        ${this._formError ? `<div class="msg err">${this._esc(this._formError)}</div>` : ""}
+        <div class="form-actions">
+          <button type="button" id="bill-cancel">Annulla</button>
+          <button type="submit" class="primary">Salva</button>
+        </div>
+      </form>`;
+  }
+
+  _syncForm() {
+    const form = this.shadowRoot?.querySelector("#bill-form");
+    if (!form || !this._form) return;
+    for (const name of ["start", "end", "kwh", "amount"]) {
+      const el = form.elements[name];
+      if (el) this._form[name] = el.value;
+    }
+  }
+
+  _openForm(cycle) {
+    const last = (this._cycles || [])[0];
+    this._formError = null;
+    this._confirmDel = null;
+    this._form = cycle
+      ? {
+          id: cycle.id,
+          start: cycle.start,
+          end: cycle.end,
+          kwh: String(cycle.kwh_billed),
+          amount: String(cycle.amount),
+        }
+      : {
+          id: null,
+          start: last ? this._key(this._addDays(this._fromKey(last.end), 1)) : "",
+          end: "",
+          kwh: "",
+          amount: "",
+        };
+    this._render();
+  }
+
+  async _saveForm() {
+    this._syncForm();
+    const f = this._form;
+    const kwh = Number(f.kwh);
+    const amount = Number(f.amount);
+    if (!f.start || !f.end || f.kwh === "" || f.amount === "") {
+      this._formError = "Compila tutti i campi";
+      this._render();
+      return;
+    }
+    if (f.end < f.start) {
+      this._formError = "La data di fine precede l'inizio";
+      this._render();
+      return;
+    }
+    try {
+      await this._hass.callWS({
+        type: f.id ? "energy_bill/update_bill" : "energy_bill/add_bill",
+        ...(f.id ? { id: f.id } : {}),
+        start: f.start,
+        end: f.end,
+        kwh,
+        amount,
+      });
+      this._form = null;
+      this._formError = null;
+      await this._loadCycles();
+      this._load();
+    } catch (err) {
+      this._formError = err?.message || "Salvataggio non riuscito";
+      this._render();
+    }
+  }
+
+  async _deleteBill(id) {
+    try {
+      await this._hass.callWS({ type: "energy_bill/delete_bill", id });
+      this._confirmDel = null;
+      await this._loadCycles();
+      this._load();
+    } catch (err) {
+      this._confirmDel = null;
+      this._formError = err?.message || "Eliminazione non riuscita";
+      this._render();
+    }
   }
 
   // -------------------------------------------------------------- render
   _render() {
     if (!this._config || !this.shadowRoot) return;
+    this._syncForm();
     const title = this._esc(this._config.title);
     const body =
       this._tab === "period" ? this._periodView() : this._cyclesView();
@@ -486,12 +617,41 @@ class EnergyBillCard extends HTMLElement {
     };
     $("#cs")?.addEventListener("change", custom);
     $("#ce")?.addEventListener("change", custom);
-    this.shadowRoot.querySelectorAll(".cyc").forEach((b) =>
-      b.addEventListener("click", () => {
+    this.shadowRoot.querySelectorAll(".cyc").forEach((row) =>
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".cyc-actions")) return;
         this._tab = "period";
         this._period = "cycle";
-        this._cycleIdx = Number(b.dataset.i);
+        this._cycleIdx = Number(row.dataset.i);
         this._load();
+      }),
+    );
+    $("#bill-add")?.addEventListener("click", () => this._openForm(null));
+    $("#bill-cancel")?.addEventListener("click", () => {
+      this._form = null;
+      this._formError = null;
+      this._render();
+    });
+    $("#bill-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      this._saveForm();
+    });
+    this.shadowRoot.querySelectorAll("[data-act]").forEach((b) =>
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = b.dataset.id;
+        const act = b.dataset.act;
+        if (act === "edit") {
+          this._openForm((this._cycles || []).find((c) => c.id === id));
+        } else if (act === "del") {
+          this._confirmDel = id;
+          this._render();
+        } else if (act === "del-no") {
+          this._confirmDel = null;
+          this._render();
+        } else if (act === "del-yes") {
+          this._deleteBill(id);
+        }
       }),
     );
   }
@@ -555,8 +715,98 @@ EnergyBillCard.styles = `
   .cyc-bar { height: 6px; border-radius: 3px; margin: 8px 0 6px; background: var(--divider-color); overflow: hidden; }
   .cyc-bar > div { height: 100%; background: var(--primary-color); }
   .cyc-meta { font-size: .78em; color: var(--secondary-text-color); }
+  .cyc { cursor: pointer; }
+  .cyc-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: .85em; }
+  .cyc-actions span { color: var(--secondary-text-color); }
+  button { font: inherit; }
+  .cyc-actions button, .form-actions button, #bill-add {
+    border: 0; border-radius: 8px; padding: 6px 12px; cursor: pointer;
+    background: var(--card-background-color); color: var(--primary-text-color); }
+  button.primary { background: var(--primary-color) !important; color: var(--text-primary-color, #fff) !important; }
+  button.danger { background: var(--error-color) !important; color: #fff !important; }
+  .h3row { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; }
+  .h3row h3 { margin: 8px 0; }
+  .bill-form { padding: 12px; border-radius: 10px; margin: 8px 0 12px;
+    background: var(--secondary-background-color); }
+  .bill-form h4 { margin: 0 0 10px; font-weight: 500; }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .fields label { display: flex; flex-direction: column; gap: 4px; font-size: .8em;
+    color: var(--secondary-text-color); }
+  .fields input { background: var(--card-background-color); }
+  .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  @media (max-width: 420px) { .fields { grid-template-columns: 1fr; } }
 `;
 
+class EnergyBillCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._form) this._form.hass = hass;
+  }
+
+  _render() {
+    if (!this._form) {
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (schema) =>
+        EnergyBillCardEditor.labels[schema.name] || schema.name;
+      this._form.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        this._config = ev.detail.value;
+        this.dispatchEvent(
+          new CustomEvent("config-changed", {
+            detail: { config: this._config },
+            bubbles: true,
+            composed: true,
+          }),
+        );
+      });
+      this.appendChild(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.data = this._config;
+    this._form.schema = EnergyBillCardEditor.schema;
+  }
+}
+
+EnergyBillCardEditor.labels = {
+  entity: "Sensore Energy Bill (Bolletta finale stimata)",
+  title: "Titolo",
+  default_period: "Periodo iniziale",
+  unit: "Unità di misura",
+};
+
+EnergyBillCardEditor.schema = [
+  {
+    name: "entity",
+    required: true,
+    selector: { entity: { domain: "sensor", integration: "energy_bill" } },
+  },
+  { name: "title", selector: { text: {} } },
+  {
+    name: "default_period",
+    selector: {
+      select: {
+        mode: "dropdown",
+        options: [
+          { value: "day", label: "Giorno" },
+          { value: "week", label: "Ultima settimana" },
+          { value: "month", label: "Mese" },
+          { value: "30days", label: "Ultimi 30 giorni" },
+          { value: "cycle", label: "Ciclo di fatturazione" },
+        ],
+      },
+    },
+  },
+  { name: "unit", selector: { text: {} } },
+];
+
+if (!customElements.get("energy-bill-card-editor")) {
+  customElements.define("energy-bill-card-editor", EnergyBillCardEditor);
+}
 if (!customElements.get("energy-bill-card")) {
   customElements.define("energy-bill-card", EnergyBillCard);
 }

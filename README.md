@@ -48,12 +48,21 @@ default_period: day         # day | week | month | 30days | cycle | custom
   storico delle bollette registrate (importo, kWh, % solare, c€/kWh). Toccando un ciclo
   si apre il suo dettaglio nella vista Periodo.
 
-Lo storico dei cicli si popola con il servizio `energy_bill.add_bill`.
+La card si configura anche dall'**editor visuale** (Modifica scheda → cerca *Energy Bill*).
+
+### Gestione delle bollette
+
+Nella vista **Cicli**, gli amministratori possono **aggiungere, modificare ed eliminare** le
+bollette senza usare gli strumenti sviluppatore. Il periodo non può sovrapporsi a un'altra
+bolletta. Ad ogni modifica vengono ricalcolati:
+
+- il **fattore di calibrazione** = kWh fatturati / kWh misurati, sommati su tutte le bollette;
+- l'**inizio del ciclo corrente**, che è il giorno dopo la fine dell'ultima bolletta.
 
 ## Servizi
 
 - `energy_bill.add_bill`: registra una bolletta (periodo, kWh fatturati, totale).
-  Calibra il fattore di lettura e fa partire il ciclo successivo.
+  Equivale al pulsante *Aggiungi bolletta* della card; per modificare o eliminare usa la card.
 - `energy_bill.set_pun`: imposta il PUN mensile ufficiale (netto perdite) per un mese.
 
 ## Test

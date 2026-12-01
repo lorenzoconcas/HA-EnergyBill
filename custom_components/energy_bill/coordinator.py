@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 import logging
 from typing import Any
+import uuid
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import statistics_during_period
@@ -14,6 +15,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
+from .bills import calibration, check_bill, next_cycle_start
 from .calc import Tariff, energy_price, estimate
 from .const import (
     CONF_CYCLE_DAYS,
@@ -71,6 +73,13 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         loaded = await self._store.async_load()
         if loaded:
             self.stored.update(loaded)
+        migrated = False
+        for bill in self.stored["bills"]:
+            if "id" not in bill:
+                bill["id"] = uuid.uuid4().hex
+                migrated = True
+        if migrated:
+            await self._save()
 
     @property
     def cfg(self) -> dict[str, Any]:
@@ -223,13 +232,16 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def cycles(self) -> list[dict[str, Any]]:
         """Cicli già fatturati (dalle bollette registrate), dal più recente."""
         out = []
-        for bill in reversed(self.stored.get("bills", [])):
+        for bill in sorted(
+            self.stored.get("bills", []), key=lambda b: b["end"], reverse=True
+        ):
             start = date.fromisoformat(bill["start"])
             end = date.fromisoformat(bill["end"])
             detail = await self.summary(start, end, factor=bill.get("factor", 1.0))
             out.append(
                 {
                     **detail,
+                    "id": bill["id"],
                     "kwh_billed": bill["kwh_billed"],
                     "amount": bill["amount"],
                     "eur_per_kwh": round(bill["amount"] / bill["kwh_billed"], 4)
@@ -312,36 +324,78 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
     # ---------------------------------------------------------------- servizi
+    # --------------------------------------------------------------- bollette
+    async def _measured(self, start: date, end: date) -> float:
+        """kWh grezzi (non calibrati) prelevati nel periodo."""
+        data = await self.kwh_by_month(
+            self.cfg[CONF_GRID], _day_start(start), _day_start(end + timedelta(days=1))
+        )
+        return sum(data.values())
+
+    def _recompute(self) -> None:
+        self.stored["calibration"] = calibration(self.stored["bills"])
+        self.stored["cycle_start"] = next_cycle_start(self.stored["bills"])
+
+    async def _finish_bill_change(self) -> None:
+        self._recompute()
+        await self._save()
+        await self.async_request_refresh()
+
     async def add_bill(
         self, period_start: date, period_end: date, kwh: float, amount: float
     ) -> dict[str, Any]:
         """Registra una bolletta reale: calibra la lettura e avanza il ciclo."""
-        cfg = self.cfg
-        measured = sum(
-            (
-                await self.kwh_by_month(
-                    cfg[CONF_GRID],
-                    _day_start(period_start),
-                    _day_start(period_end + timedelta(days=1)),
-                )
-            ).values()
+        check_bill(self.stored["bills"], period_start, period_end, kwh, amount)
+        measured = await self._measured(period_start, period_end)
+        bill = {
+            "id": uuid.uuid4().hex,
+            "start": period_start.isoformat(),
+            "end": period_end.isoformat(),
+            "kwh_billed": kwh,
+            "kwh_measured": round(measured, 3),
+            "amount": amount,
+            "factor": round(kwh / measured, 4) if measured > 0 else 1.0,
+        }
+        self.stored["bills"].append(bill)
+        await self._finish_bill_change()
+        return bill
+
+    async def update_bill(
+        self,
+        bill_id: str,
+        period_start: date,
+        period_end: date,
+        kwh: float,
+        amount: float,
+    ) -> dict[str, Any]:
+        """Modifica una bolletta registrata e ricalcola la calibrazione."""
+        bill = next((b for b in self.stored["bills"] if b["id"] == bill_id), None)
+        if bill is None:
+            raise ValueError("Bolletta non trovata")
+        check_bill(
+            self.stored["bills"], period_start, period_end, kwh, amount, bill_id
         )
-        factor = kwh / measured if measured > 0 else 1.0
-        self.stored["calibration"] = round(factor, 4)
-        self.stored["bills"].append(
+        measured = await self._measured(period_start, period_end)
+        bill.update(
             {
                 "start": period_start.isoformat(),
                 "end": period_end.isoformat(),
                 "kwh_billed": kwh,
                 "kwh_measured": round(measured, 3),
                 "amount": amount,
-                "factor": round(factor, 4),
+                "factor": round(kwh / measured, 4) if measured > 0 else 1.0,
             }
         )
-        self.stored["cycle_start"] = (period_end + timedelta(days=1)).isoformat()
-        await self._save()
-        await self.async_request_refresh()
-        return self.stored["bills"][-1]
+        await self._finish_bill_change()
+        return bill
+
+    async def delete_bill(self, bill_id: str) -> None:
+        """Elimina una bolletta registrata."""
+        before = len(self.stored["bills"])
+        self.stored["bills"] = [b for b in self.stored["bills"] if b["id"] != bill_id]
+        if len(self.stored["bills"]) == before:
+            raise ValueError("Bolletta non trovata")
+        await self._finish_bill_change()
 
     async def set_pun(self, month: str, value: float) -> None:
         """Imposta il PUN mensile ufficiale (netto perdite, €/kWh)."""
