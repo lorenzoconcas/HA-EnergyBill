@@ -78,7 +78,12 @@ class EnergyBillCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if "id" not in bill:
                 bill["id"] = uuid.uuid4().hex
                 migrated = True
-        if migrated:
+        stale = bool(self.stored["bills"]) and self.stored["calibration"] != calibration(
+            self.stored["bills"]
+        )
+        if stale:
+            self.stored["calibration"] = calibration(self.stored["bills"])
+        if migrated or stale:
             await self._save()
 
     @property

@@ -461,6 +461,7 @@ class EnergyBillCard extends HTMLElement {
       </div>
       <div class="h3row"><h3>Cicli precedenti</h3>${this._form ? "" : toolbar}</div>
       ${this._form ? toolbar : ""}
+      ${!this._form && this._formError ? `<div class="msg err">${this._esc(this._formError)}</div>` : ""}
       <div class="cycles">${rows}</div>`;
   }
 
@@ -532,7 +533,7 @@ class EnergyBillCard extends HTMLElement {
     try {
       await this._hass.callWS({
         type: f.id ? "energy_bill/update_bill" : "energy_bill/add_bill",
-        ...(f.id ? { id: f.id } : {}),
+        ...(f.id ? { bill_id: f.id } : {}),
         start: f.start,
         end: f.end,
         kwh,
@@ -550,7 +551,7 @@ class EnergyBillCard extends HTMLElement {
 
   async _deleteBill(id) {
     try {
-      await this._hass.callWS({ type: "energy_bill/delete_bill", id });
+      await this._hass.callWS({ type: "energy_bill/delete_bill", bill_id: id });
       this._confirmDel = null;
       await this._loadCycles();
       this._load();
@@ -645,6 +646,7 @@ class EnergyBillCard extends HTMLElement {
           this._openForm((this._cycles || []).find((c) => c.id === id));
         } else if (act === "del") {
           this._confirmDel = id;
+          this._formError = null;
           this._render();
         } else if (act === "del-no") {
           this._confirmDel = null;

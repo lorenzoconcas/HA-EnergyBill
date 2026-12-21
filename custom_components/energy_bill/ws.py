@@ -87,7 +87,7 @@ async def ws_add_bill(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "energy_bill/update_bill",
-        vol.Required("id"): str,
+        vol.Required("bill_id"): str,
         **_BILL_FIELDS,
     }
 )
@@ -99,21 +99,21 @@ async def ws_update_bill(hass: HomeAssistant, connection, msg) -> None:
         connection,
         msg,
         lambda c: c.update_bill(
-            msg["id"], msg["start"], msg["end"], msg["kwh"], msg["amount"]
+            msg["bill_id"], msg["start"], msg["end"], msg["kwh"], msg["amount"]
         ),
     )
 
 
 @websocket_api.require_admin
 @websocket_api.websocket_command(
-    {vol.Required("type"): "energy_bill/delete_bill", vol.Required("id"): str}
+    {vol.Required("type"): "energy_bill/delete_bill", vol.Required("bill_id"): str}
 )
 @websocket_api.async_response
 async def ws_delete_bill(hass: HomeAssistant, connection, msg) -> None:
     """Elimina una bolletta (solo amministratori)."""
 
     async def action(c):
-        await c.delete_bill(msg["id"])
+        await c.delete_bill(msg["bill_id"])
         return {}
 
     await _run(hass, connection, msg, action)

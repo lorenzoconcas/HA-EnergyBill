@@ -56,7 +56,7 @@ Nella vista **Cicli**, gli amministratori possono **aggiungere, modificare ed el
 bollette senza usare gli strumenti sviluppatore. Il periodo non può sovrapporsi a un'altra
 bolletta. Ad ogni modifica vengono ricalcolati:
 
-- il **fattore di calibrazione** = kWh fatturati / kWh misurati, sommati su tutte le bollette;
+- il **fattore di calibrazione** = kWh fatturati / kWh misurati, sommati su tutte le bollette con kWh maggiori di zero;
 - l'**inizio del ciclo corrente**, che è il giorno dopo la fine dell'ultima bolletta.
 
 ## Servizi

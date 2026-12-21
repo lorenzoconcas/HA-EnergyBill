@@ -32,7 +32,7 @@ def check_bill(
 
 def calibration(bills: list[dict[str, Any]]) -> float:
     """kWh fatturati / kWh misurati, su tutte le bollette con misura valida."""
-    valid = [b for b in bills if b["kwh_measured"] > 0]
+    valid = [b for b in bills if b["kwh_measured"] > 0 and b["kwh_billed"] > 0]
     measured = sum(b["kwh_measured"] for b in valid)
     billed = sum(b["kwh_billed"] for b in valid)
     return round(billed / measured, 4) if measured > 0 else 1.0
